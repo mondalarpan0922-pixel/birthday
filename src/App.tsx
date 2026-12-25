@@ -1,8 +1,10 @@
-import { Component, ErrorInfo, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SceneId } from './types/experience';
-import { detectTierConfig } from './utils/deviceTier';
-import { audioEngine } from './utils/audioEngine';
+import { Component, ErrorInfo, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { PerformanceTier, SceneId, TierConfig } from './types/experience';
+import { buildTierConfig, detectTierConfig } from './utils/deviceTier';
+import { audioEngine, AudioSnapshot } from './utils/audioEngine';
+import { usePWAInstall } from './hooks/usePWAInstall';
 import { ExperienceCanvas } from './components/three/ExperienceCanvas';
+import { PortraitCameraFocus } from './components/three/HasifaPortraitScene';
 import { ExperienceHUD } from './components/ui/ExperienceHUD';
 
 interface ErrorBoundaryState {
@@ -46,14 +48,26 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, ErrorBounda
 }
 
 export default function App() {
-  const tier = useMemo(() => detectTierConfig(), []);
+  const [tier, setTier] = useState<TierConfig>(() => detectTierConfig());
+  const { canInstall, promptInstall } = usePWAInstall();
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Incrementing key cleanly resets all 3D states on Replay Experience
   const [sessionKey, setSessionKey] = useState(0);
   const [scene, setScene] = useState<SceneId>('intro');
   const [loadingProgress, setLoadingProgress] = useState(12);
   const [isLoaded, setIsLoaded] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [audioSnap, setAudioSnap] = useState<AudioSnapshot>({
+    status: 'idle',
+    muted: false,
+    errorMessage: null,
+  });
+
+  // Subscribe cleanly to singleton audio engine state & preload audio track
+  useEffect(() => {
+    audioEngine.preload();
+    return audioEngine.subscribe(setAudioSnap);
+  }, []);
 
   // Scene progression flags
   const [envelopeFormed, setEnvelopeFormed] = useState(false);
@@ -63,6 +77,7 @@ export default function App() {
   const [cakeReady, setCakeReady] = useState(false);
   const [cutProgress, setCutProgress] = useState(0);
   const [autoCutSignal, setAutoCutSignal] = useState(0);
+  const [portraitFocus, setPortraitFocus] = useState<PortraitCameraFocus>('wide');
   const [portraitComplete, setPortraitComplete] = useState(false);
 
   const fireworksTimerRef = useRef<number | null>(null);
@@ -122,9 +137,7 @@ export default function App() {
   }, []);
 
   const handleToggleMute = useCallback(() => {
-    audioEngine.unlock();
-    const nextMuted = audioEngine.toggleMute();
-    setMuted(nextMuted);
+    audioEngine.toggleMute();
   }, []);
 
   const handleEnvelopeFormed = useCallback(() => {
@@ -132,6 +145,7 @@ export default function App() {
   }, []);
 
   const handleOpenLetter = useCallback(() => {
+    audioEngine.unlock();
     setIsLetterOpen(true);
     setScene('letter');
   }, []);
@@ -141,6 +155,7 @@ export default function App() {
   }, []);
 
   const handleContinueFromLetter = useCallback(() => {
+    audioEngine.unlock();
     setIsEnvelopeDissolving(true);
   }, []);
 
@@ -153,6 +168,7 @@ export default function App() {
   }, []);
 
   const handleTriggerAutoCut = useCallback(() => {
+    audioEngine.unlock();
     setAutoCutSignal((s) => s + 1);
   }, []);
 
@@ -181,6 +197,7 @@ export default function App() {
   }, []);
 
   const handleReplay = useCallback(() => {
+    audioEngine.unlock();
     if (fireworksTimerRef.current !== null) {
       window.clearTimeout(fireworksTimerRef.current);
       fireworksTimerRef.current = null;
@@ -192,14 +209,87 @@ export default function App() {
     setCakeReady(false);
     setCutProgress(0);
     setAutoCutSignal(0);
+    setPortraitFocus('wide');
     setPortraitComplete(false);
     setSessionKey((k) => k + 1);
     setScene('envelope');
     audioEngine.playMagicIntro();
   }, []);
 
+  const handleChangeTier = useCallback((nextTier: PerformanceTier) => {
+    setTier(buildTierConfig(nextTier));
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Windows keyboard accessibility: M (mute), F (fullscreen), Enter/Space (advance), R (replay)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const key = e.key.toLowerCase();
+      if (key === 'm') {
+        e.preventDefault();
+        handleToggleMute();
+      } else if (key === 'f') {
+        e.preventDefault();
+        handleToggleFullscreen();
+      } else if (key === 'r' && scene === 'portrait' && portraitComplete) {
+        e.preventDefault();
+        handleReplay();
+      } else if (key === 'enter' || key === ' ') {
+        if (e.target instanceof HTMLButtonElement) return; // let native button click handle it
+        if (scene === 'intro' && isLoaded) {
+          e.preventDefault();
+          handleStart();
+        } else if (scene === 'envelope' && envelopeFormed) {
+          e.preventDefault();
+          handleOpenLetter();
+        } else if (scene === 'letter' && flapOpened && !isEnvelopeDissolving) {
+          e.preventDefault();
+          handleContinueFromLetter();
+        } else if (scene === 'cake' && cakeReady) {
+          e.preventDefault();
+          handleTriggerAutoCut();
+        } else if (scene === 'fireworks') {
+          e.preventDefault();
+          handleGoToPortrait();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    scene,
+    isLoaded,
+    envelopeFormed,
+    flapOpened,
+    isEnvelopeDissolving,
+    cakeReady,
+    portraitComplete,
+    handleToggleMute,
+    handleToggleFullscreen,
+    handleReplay,
+    handleStart,
+    handleOpenLetter,
+    handleContinueFromLetter,
+    handleTriggerAutoCut,
+    handleGoToPortrait,
+  ]);
+
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#030306] select-none touch-none">
+    <main className="relative w-screen max-w-full h-[100svh] h-[100dvh] overflow-hidden bg-[#030306] select-none touch-none">
       <CanvasErrorBoundary>
         <ExperienceCanvas
           key={sessionKey}
@@ -209,12 +299,14 @@ export default function App() {
           isEnvelopeDissolving={isEnvelopeDissolving}
           autoCutSignal={autoCutSignal}
           portraitReady={portraitComplete}
+          portraitFocus={portraitFocus}
           onEnvelopeFormed={handleEnvelopeFormed}
           onFlapOpened={handleFlapOpened}
           onEnvelopeDissolved={handleEnvelopeDissolved}
           onCakeReady={handleCakeReady}
           onCutProgress={setCutProgress}
           onCakeCut={handleCakeCut}
+          onPortraitCameraFocus={setPortraitFocus}
           onPortraitRevealComplete={handlePortraitRevealComplete}
         />
       </CanvasErrorBoundary>
@@ -223,7 +315,12 @@ export default function App() {
         scene={scene}
         loadingProgress={loadingProgress}
         isLoaded={isLoaded}
-        muted={muted}
+        muted={audioSnap.muted}
+        musicStatus={audioSnap.status}
+        audioError={audioSnap.errorMessage}
+        isFullscreen={isFullscreen}
+        canInstall={canInstall}
+        tier={tier}
         envelopeFormed={envelopeFormed}
         flapOpened={flapOpened}
         isEnvelopeDissolving={isEnvelopeDissolving}
@@ -237,6 +334,9 @@ export default function App() {
         onGoToPortrait={handleGoToPortrait}
         onReplay={handleReplay}
         onToggleMute={handleToggleMute}
+        onToggleFullscreen={handleToggleFullscreen}
+        onInstallApp={promptInstall}
+        onChangeTier={handleChangeTier}
       />
     </main>
   );

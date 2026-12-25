@@ -7,7 +7,7 @@ import { AmbientBackdrop } from './AmbientBackdrop';
 import { AsciiEnvelopeScene } from './AsciiEnvelopeScene';
 import { BirthdayCakeScene } from './BirthdayCakeScene';
 import { AsciiFireworks } from './AsciiFireworks';
-import { HasifaPortraitScene } from './HasifaPortraitScene';
+import { HasifaPortraitScene, PortraitCameraFocus } from './HasifaPortraitScene';
 
 interface ExperienceCanvasProps {
   scene: SceneId;
@@ -16,60 +16,106 @@ interface ExperienceCanvasProps {
   isEnvelopeDissolving: boolean;
   autoCutSignal: number;
   portraitReady: boolean;
+  portraitFocus: PortraitCameraFocus;
   onEnvelopeFormed: () => void;
   onFlapOpened: () => void;
   onEnvelopeDissolved: () => void;
   onCakeReady: () => void;
   onCutProgress: (p: number) => void;
   onCakeCut: () => void;
+  onPortraitCameraFocus: (focus: PortraitCameraFocus) => void;
   onPortraitRevealComplete: () => void;
 }
 
 /**
- * Smooth cinematic camera director that smoothly glides between all five interconnected scenes.
+ * Smooth cross-platform cinematic camera director.
+ * Adapts framing mathematically to live viewport aspect ratio so Windows Desktop, Laptops,
+ * Android Tablets, and Android Smartphones (portrait & landscape) all stay perfectly framed!
  */
-function CameraRig({ scene, isMobile }: { scene: SceneId; isMobile: boolean }) {
-  const { camera } = useThree();
-  const targetPos = useRef(new THREE.Vector3(0, 0.1, isMobile ? 10.5 : 8.2));
+function CameraRig({
+  scene,
+  portraitFocus,
+}: {
+  scene: SceneId;
+  portraitFocus: PortraitCameraFocus;
+}) {
+  const { camera, size } = useThree();
+  const aspect = size.width / Math.max(1, size.height);
+  const isPortraitScreen = aspect < 0.9;
+  const isShortLandscape = size.height < 500 && aspect >= 1.3;
+  // Exact perspective math for fov = 44° (tan(22°) ≈ 0.4040):
+  // Keeps Windows desktop (>= 1.2 aspect) untouched while giving generous balanced margins on iPhones & Android!
+  const tanHalfFov = 0.404;
+  const isSmallPhone = size.width < 375;
+  const envNeededWidth = isPortraitScreen ? (isSmallPhone ? 7.6 : 7.2) : 6.2;
+  const letterNeededWidth = isPortraitScreen ? (isSmallPhone ? 6.8 : 6.3) : 5.4;
+  const cakeNeededWidth = isPortraitScreen ? (isSmallPhone ? 5.9 : 5.5) : 4.9;
+  const envelopeZ = Math.max(7.85, envNeededWidth / (2 * tanHalfFov * Math.max(0.32, aspect)));
+  const letterZ = Math.max(7.35, letterNeededWidth / (2 * tanHalfFov * Math.max(0.32, aspect)));
+  const cakeZ = Math.max(5.6, cakeNeededWidth / (2 * tanHalfFov * Math.max(0.35, aspect)));
+  const narrowPull = aspect < 1.2 ? (1.2 - aspect) * 4.6 : 0;
+
+  const targetPos = useRef(new THREE.Vector3(0, 0.1, 8.2));
   const targetLook = useRef(new THREE.Vector3(0, 0, 0));
   const currentLook = useRef(new THREE.Vector3(0, 0, 0));
 
   useEffect(() => {
-    const mobilePull = isMobile ? 2.4 : 0;
     if (scene === 'intro') {
-      targetPos.current.set(0, 0.2, 9.6 + mobilePull);
+      targetPos.current.set(0, 0.2, 9.6 + narrowPull);
       targetLook.current.set(0, 0, 0);
     } else if (scene === 'envelope') {
-      targetPos.current.set(0, 0.05, 7.85 + mobilePull);
-      targetLook.current.set(0, 0.08, 0);
+      targetPos.current.set(0, 0.05, envelopeZ);
+      // Shift look slightly downward on portrait phones so envelope centers harmoniously above subtitle/button!
+      targetLook.current.set(0, isPortraitScreen ? -0.15 : 0.08, 0);
     } else if (scene === 'letter') {
-      targetPos.current.set(0, 0.55, 7.35 + mobilePull);
-      targetLook.current.set(0, 0.5, 0);
+      targetPos.current.set(0, 0.55, letterZ);
+      targetLook.current.set(0, isPortraitScreen ? 0.35 : 0.5, 0);
     } else if (scene === 'cake') {
-      targetPos.current.set(1.55, 2.55, 5.55 + mobilePull * 0.9);
-      targetLook.current.set(0.1, 0.05, 0);
+      targetPos.current.set(
+        isPortraitScreen ? 0.45 : 1.55,
+        isPortraitScreen ? 2.65 : 2.55,
+        cakeZ
+      );
+      targetLook.current.set(isPortraitScreen ? 0.0 : 0.1, isPortraitScreen ? -0.2 : 0.05, 0);
     } else if (scene === 'fireworks') {
-      targetPos.current.set(0.35, 1.85, 7.4 + mobilePull * 0.85);
+      targetPos.current.set(0.25, 1.85, 7.4 + narrowPull * 1.1);
       targetLook.current.set(0, 1.45, -1.5);
     } else if (scene === 'portrait') {
-      // Full-screen frameless organic portrait occupying ~82% of viewport height directly in darkness!
-      targetPos.current.set(0, 0.12, 6.2 + mobilePull * 0.72);
-      targetLook.current.set(0, 0.05, 0);
+      // Phase 4: Cinematic macro zoom tour into eyes/glasses -> lips/nose -> smooth pull-out!
+      if (portraitFocus === 'eyes' && !isShortLandscape) {
+        targetPos.current.set(0.18, 1.05, isPortraitScreen ? 4.4 : 3.2);
+        targetLook.current.set(0.18, 1.0, 0);
+      } else if (portraitFocus === 'lips' && !isShortLandscape) {
+        targetPos.current.set(0.14, 0.42, isPortraitScreen ? 4.5 : 3.35);
+        targetLook.current.set(0.14, 0.4, 0);
+      } else {
+        const pZ = isPortraitScreen
+          ? Math.max(7.2, 4.15 / (2 * tanHalfFov * Math.max(0.32, aspect)))
+          : isShortLandscape
+            ? 7.2
+            : 6.2 + narrowPull * 0.55;
+        targetPos.current.set(isShortLandscape ? 1.45 : 0, isPortraitScreen ? 0.22 : 0.12, pZ);
+        targetLook.current.set(isShortLandscape ? 1.45 : 0, isPortraitScreen ? 0.1 : 0.05, 0);
+      }
     }
-  }, [scene, isMobile]);
+  }, [scene, portraitFocus, narrowPull, isPortraitScreen, isShortLandscape, envelopeZ, letterZ, cakeZ]);
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     const t = state.clock.elapsedTime;
 
-    // Very subtle calm breathing zoom on the frameless full-screen portrait
-    if (scene === 'portrait') {
-      const mobilePull = isMobile ? 2.4 : 0;
-      targetPos.current.z = 6.2 + mobilePull * 0.72 + Math.sin(t * 0.2) * 0.12;
+    if (scene === 'portrait' && (portraitFocus === 'wide' || portraitFocus === 'final')) {
+      const pZ = isPortraitScreen
+        ? Math.max(7.2, 4.15 / (2 * tanHalfFov * Math.max(0.32, aspect)))
+        : isShortLandscape
+          ? 7.2
+          : 6.2 + narrowPull * 0.55;
+      targetPos.current.z = pZ + Math.sin(t * 0.2) * 0.1;
     }
 
-    camera.position.lerp(targetPos.current, dt * 1.65);
-    currentLook.current.lerp(targetLook.current, dt * 1.9);
+    const lerpSpeed = scene === 'portrait' ? 1.25 : 1.8;
+    camera.position.lerp(targetPos.current, dt * lerpSpeed);
+    currentLook.current.lerp(targetLook.current, dt * (lerpSpeed + 0.2));
     camera.lookAt(currentLook.current);
   });
 
@@ -82,12 +128,14 @@ export function ExperienceCanvas({
   isLetterOpen,
   isEnvelopeDissolving,
   autoCutSignal,
+  portraitFocus,
   onEnvelopeFormed,
   onFlapOpened,
   onEnvelopeDissolved,
   onCakeReady,
   onCutProgress,
   onCakeCut,
+  onPortraitCameraFocus,
   onPortraitRevealComplete,
 }: ExperienceCanvasProps) {
   const showEnvelope = scene === 'envelope' || scene === 'letter';
@@ -96,13 +144,13 @@ export function ExperienceCanvas({
   const showPortrait = scene === 'portrait';
 
   return (
-    <div className="fixed inset-0 w-full h-full touch-none">
+    <div className="fixed inset-0 w-screen max-w-full h-[100svh] h-[100dvh] touch-none overflow-hidden">
       <Canvas
-        shadows
+        shadows={tier.enableShadows}
         dpr={tier.dpr}
         camera={{ position: [0, 0.2, 9.6], fov: 44, near: 0.1, far: 80 }}
         gl={{
-          antialias: true,
+          antialias: tier.tier !== 'performance',
           powerPreference: 'high-performance',
           alpha: false,
           toneMapping: THREE.ACESFilmicToneMapping,
@@ -113,7 +161,7 @@ export function ExperienceCanvas({
         <color attach="background" args={['#030306']} />
         <fog attach="fog" args={['#030306', 14, 38]} />
 
-        <CameraRig scene={scene} isMobile={tier.isMobile} />
+        <CameraRig scene={scene} portraitFocus={portraitFocus} />
 
         {/* Deep midnight starfield + bokeh lens embers */}
         <AmbientBackdrop dustCount={tier.ambientDustCount} scene={scene} />
@@ -147,11 +195,11 @@ export function ExperienceCanvas({
           scale={tier.fireworkScale}
         />
 
-        {/* Scene 5: Grand Hasifa Portrait ASCII + Exact Photo Reveal */}
+        {/* Scene 6: 5-Phase Kinetic Multilingual Typography Portrait of Hasifa */}
         <HasifaPortraitScene
           visible={showPortrait}
-          sampleW={tier.portraitSampleW}
-          sampleH={tier.portraitSampleH}
+          targetH={tier.portraitTargetH}
+          onCameraFocus={onPortraitCameraFocus}
           onRevealComplete={onPortraitRevealComplete}
         />
 
